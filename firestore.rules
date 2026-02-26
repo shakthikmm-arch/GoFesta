@@ -1,0 +1,64 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+  
+    // Check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    // Check if the current user matches the uid being modified
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+    
+    // Users collection
+    match /users/{uid} {
+      // Anyone can read profiles
+      allow read: if isAuthenticated();
+      // Only the user themselves can write/delete their profile
+      allow write, delete: if isOwner(uid);
+    }
+
+    // Events collection
+    match /events/{eventId} {
+      // Anyone can read events
+      allow read: if true;
+      // Only organizers can create events
+      allow create: if isAuthenticated() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'organizer';
+      // Only the specific organizer can edit/delete their own events
+      allow update, delete: if isAuthenticated() && 
+                           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'organizer' && 
+                           resource.data.organizerUid == request.auth.uid;
+    }
+
+    // Registrations collection
+    match /registrations/{registrationId} {
+      // Allowed if the user is the owner of the registration
+      allow read: if isOwner(resource.data.uid);
+      // Organizer reading their events registrations
+      allow read: if isAuthenticated() && 
+                 get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'organizer' &&
+                 get(/databases/$(database)/documents/events/$(resource.data.eventId)).data.organizerUid == request.auth.uid;
+      // Any authenticated user can create a registration for themselves
+      allow create: if isOwner(request.resource.data.uid);
+      // Only organizers can update (issue certificates)
+      allow update: if isAuthenticated() && 
+                   get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'organizer' &&
+                   get(/databases/$(database)/documents/events/$(resource.data.eventId)).data.organizerUid == request.auth.uid;
+    }
+
+    // Teams collection
+    match /teams/{teamId} {
+      // Anyone can read teams
+      allow read: if isAuthenticated();
+      // Any authenticated user can create a team
+      allow create: if isOwner(request.resource.data.creatorUid);
+      // Anyone can join a team (update currentMembers array)
+      allow update: if isAuthenticated() && 
+                    (isOwner(resource.data.creatorUid) || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentMembers', 'status']));
+      // Only creator can delete
+      allow delete: if isOwner(resource.data.creatorUid);
+    }
+  }
+}
